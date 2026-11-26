@@ -93,7 +93,7 @@ extension PopMenuManager {
         if let presentOn = viewController {
             presentOn.present(popMenu, animated: animated, completion: completion)
         } else {
-            if let topViewController = PopMenuManager.getTopViewControllerInWindow() {
+            if let topViewController = PopMenuManager.getTopViewControllerInWindow(for: sourceView) {
                 topViewController.present(popMenu, animated: animated, completion: completion)
             }
         }
@@ -105,33 +105,65 @@ extension PopMenuManager {
 
 extension PopMenuManager {
     
+    /// Resolve the active key window using iOS 15+ window scene APIs, preferring the window containing `sourceView`.
+    fileprivate class func activeKeyWindow(for sourceView: AnyObject? = nil) -> UIWindow? {
+        if let view = sourceView as? UIView, let window = view.window {
+            return window
+        }
+        if let barButtonItem = sourceView as? UIBarButtonItem,
+           let view = barButtonItem.value(forKey: "view") as? UIView,
+           let window = view.window {
+            return window
+        }
+        
+        let windowScenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        
+        if let activeKeyWindow = windowScenes
+            .first(where: { $0.activationState == .foregroundActive })?
+            .keyWindow {
+            return activeKeyWindow
+        }
+        if let anyKeyWindow = windowScenes.compactMap({ $0.keyWindow }).first {
+            return anyKeyWindow
+        }
+        
+        let foregroundWindows = windowScenes
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap { $0.windows }
+        return foregroundWindows.first(where: { $0.isKeyWindow })
+            ?? windowScenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow })
+            ?? foregroundWindows.first
+            ?? windowScenes.flatMap { $0.windows }.first
+    }
+    
     /// Get top view controller in window.
-    fileprivate class func getTopViewControllerInWindow() -> UIViewController? {
-        guard let window = UIApplication.shared.keyWindow else { return nil }
+    fileprivate class func getTopViewControllerInWindow(for sourceView: AnyObject? = nil) -> UIViewController? {
+        guard let window = activeKeyWindow(for: sourceView) else { return nil }
         
         return topViewControllerWithRootViewController(rootViewController: window.rootViewController)
     }
     
     /// Get top view controller.
-    fileprivate static func topViewControllerWithRootViewController(rootViewController: UIViewController!) -> UIViewController! {
+    fileprivate static func topViewControllerWithRootViewController(rootViewController: UIViewController?) -> UIViewController? {
+        guard let rootViewController = rootViewController else { return nil }
+        
+        // Presented View Controller
+        if let controller = rootViewController.presentedViewController, !controller.isBeingDismissed {
+            return topViewControllerWithRootViewController(rootViewController: controller)
+        }
         // Tab Bar View Controller
-        if rootViewController is UITabBarController {
-            let tabbarController =  rootViewController as! UITabBarController
-            
-            return topViewControllerWithRootViewController(rootViewController: tabbarController.selectedViewController)
+        if let tabbarController = rootViewController as? UITabBarController,
+           let selectedViewController = tabbarController.selectedViewController {
+            return topViewControllerWithRootViewController(rootViewController: selectedViewController)
         }
         // Navigation ViewController
-        if rootViewController is UINavigationController {
-            let navigationController = rootViewController as! UINavigationController
-            
-            return topViewControllerWithRootViewController(rootViewController: navigationController.visibleViewController)
+        if let navigationController = rootViewController as? UINavigationController,
+           let visibleViewController = navigationController.visibleViewController {
+            return topViewControllerWithRootViewController(rootViewController: visibleViewController)
         }
-        // Presented View Controller
-        if let controller = rootViewController.presentedViewController {
-            return topViewControllerWithRootViewController(rootViewController: controller)
-        } else {
-            return rootViewController
-        }
+        
+        return rootViewController
     }
     
 }

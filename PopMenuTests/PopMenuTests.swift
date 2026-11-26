@@ -21,9 +21,28 @@ class PopMenuTests: XCTestCase {
         super.tearDown()
     }
     
-    func testExample() {
-        // This is an example of a functional test case.
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+    func testBackgroundFillsResizedBoundsAndContentAdapts() {
+        let appearance = PopMenuAppearance()
+        appearance.popMenuBackgroundStyle = .blurred(.dark)
+        let actions = [
+            PopMenuDefaultAction(title: "First Action"),
+            PopMenuDefaultAction(title: "Second Action")
+        ]
+        let menu = PopMenuViewController(actions: actions, appearance: appearance)
+        menu.loadViewIfNeeded()
+        
+        // Simulate presenting / unfolding into a larger screen (e.g. iPhone Duo / iPad)
+        let unfoldedSize = CGSize(width: 820, height: 1180)
+        menu.view.frame = CGRect(origin: .zero, size: unfoldedSize)
+        menu.refreshLayout(for: unfoldedSize)
+        menu.view.layoutIfNeeded()
+        
+        XCTAssertEqual(menu.backgroundView.frame, CGRect(origin: .zero, size: unfoldedSize))
+        XCTAssertEqual(menu.backgroundView.subviews.first?.frame, CGRect(origin: .zero, size: unfoldedSize))
+        XCTAssertEqual(menu.contentFrame.midX, unfoldedSize.width / 2, accuracy: 0.5)
+        XCTAssertEqual(menu.contentFrame.midY, unfoldedSize.height / 2, accuracy: 0.5)
+        XCTAssertEqual(menu.contentLeftConstraint.constant, menu.contentFrame.origin.x, accuracy: 0.5)
+        XCTAssertEqual(menu.contentTopConstraint.constant, menu.contentFrame.origin.y, accuracy: 0.5)
     }
     
     func testPerformanceExample() {

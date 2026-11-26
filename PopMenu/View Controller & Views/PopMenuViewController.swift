@@ -9,7 +9,7 @@
 import UIKit
 
 /// Delegate for handling PopMenu selection.
-@objc public protocol PopMenuViewControllerDelegate: class {
+@objc public protocol PopMenuViewControllerDelegate: AnyObject {
     /// Called when an action is selected.
     @objc optional func popMenuDidSelectItem(_ popMenuViewController: PopMenuViewController, at index: Int)
 }
@@ -117,8 +117,8 @@ final public class PopMenuViewController: UIViewController {
     /// Actions of menu.
     public private(set) var actions: [PopMenuAction] = []
     
-    /// Max content width allowed for the content to stretch to.
-    fileprivate let maxContentWidth: CGFloat = UIScreen.main.bounds.size.width * 0.9
+    /// Last container size used for layout calculation.
+    private var lastLayoutSize: CGSize = .zero
     
     // MARK: - View Life Cycle
     
@@ -139,7 +139,7 @@ final public class PopMenuViewController: UIViewController {
             self.appearance = appearance
         }
 
-        setAbsoluteSourceFrame()
+        updateAbsoluteSourceFrame()
         
         transitioningDelegate = self
         modalPresentationStyle = .overFullScreen
@@ -157,11 +157,38 @@ final public class PopMenuViewController: UIViewController {
         configureActionsView()
     }
     
-    /// Set absolute source frame relative to screen frame.
-    fileprivate func setAbsoluteSourceFrame() {
-        if let sourceView = sourceViewAsUIView {
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        
+        // Avoid overriding constraints mid-presentation/dismissal animation.
+        guard !isBeingPresented, !isBeingDismissed else { return }
+        guard view.bounds.size != lastLayoutSize, view.bounds.width > 0, view.bounds.height > 0 else { return }
+        
+        refreshLayout(for: view.bounds.size)
+    }
+    
+    /// Set absolute source frame relative to the menu view (or window before presentation).
+    func updateAbsoluteSourceFrame() {
+        guard let sourceView = sourceViewAsUIView else {
+            absoluteSourceFrame = nil
+            return
+        }
+        if isViewLoaded, view.window != nil {
+            absoluteSourceFrame = sourceView.convert(sourceView.bounds, to: view)
+        } else {
             absoluteSourceFrame = sourceView.convert(sourceView.bounds, to: nil)
         }
+    }
+    
+    /// Recalculate frames and update content constraints for the given container size.
+    func refreshLayout(for size: CGSize? = nil) {
+        let targetSize = size ?? view.bounds.size
+        guard targetSize.width > 0, targetSize.height > 0 else { return }
+        
+        lastLayoutSize = targetSize
+        updateAbsoluteSourceFrame()
+        contentFrame = calculateContentFittingFrame(for: targetSize)
+        updateContentConstraints()
     }
     
     /// Add a new action to the menu.
@@ -209,13 +236,12 @@ final public class PopMenuViewController: UIViewController {
     ///   - size: Changed size
     ///   - coordinator: Coordinator that manages the container
     public override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
-        coordinator.animate(alongsideTransition: { context in
-            self.configureBackgroundView()
-            self.contentFrame = self.calculateContentFittingFrame()
-            self.setupContentConstraints()
-        })
-        
         super.viewWillTransition(to: size, with: coordinator)
+        
+        coordinator.animate(alongsideTransition: { _ in
+            self.refreshLayout(for: size)
+            self.view.layoutIfNeeded()
+        })
     }
     
 }
@@ -226,7 +252,6 @@ extension PopMenuViewController {
     
     /// Setup the background view at the bottom.
     fileprivate func configureBackgroundView() {
-        backgroundView.frame = view.frame
         backgroundView.backgroundColor = .clear
         backgroundView.translatesAutoresizingMaskIntoConstraints = false
         backgroundView.addGestureRecognizer(tapGestureForDismissal)
@@ -240,9 +265,15 @@ extension PopMenuViewController {
             let blurStyle = backgroundStyle.blurStyle {
             
             let blurView = UIVisualEffectView(effect: UIBlurEffect(style: blurStyle))
-            blurView.frame = backgroundView.frame
-            
+            blurView.translatesAutoresizingMaskIntoConstraints = false
             backgroundView.addSubview(blurView)
+            
+            NSLayoutConstraint.activate([
+                blurView.topAnchor.constraint(equalTo: backgroundView.topAnchor),
+                blurView.bottomAnchor.constraint(equalTo: backgroundView.bottomAnchor),
+                blurView.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor),
+                blurView.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor)
+            ])
         }
         
         // Dimmed background
@@ -255,6 +286,13 @@ extension PopMenuViewController {
         }
         
         view.insertSubview(backgroundView, at: 0)
+        
+        NSLayoutConstraint.activate([
+            backgroundView.topAnchor.constraint(equalTo: view.topAnchor),
+            backgroundView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            backgroundView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            backgroundView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
     }
     
     /// Setup the content view.
@@ -323,10 +361,44 @@ extension PopMenuViewController {
         ])
     }
     
+    /// Update existing content constraints to match `contentFrame`.
+    fileprivate func updateContentConstraints() {
+        guard contentLeftConstraint != nil else { return }
+        contentLeftConstraint.constant = contentFrame.origin.x
+        contentTopConstraint.constant = contentFrame.origin.y
+        contentWidthConstraint.constant = contentFrame.size.width
+        contentHeightConstraint.constant = contentFrame.size.height
+    }
+    
+    /// Current container size from the view or hosting window, avoiding `UIScreen.main`.
+    fileprivate func currentContainerSize() -> CGSize {
+        if isViewLoaded, view.bounds.size != .zero {
+            return view.bounds.size
+        }
+        if let windowBounds = sourceViewAsUIView?.window?.bounds, windowBounds.size != .zero {
+            return windowBounds.size
+        }
+        return view.bounds.size
+    }
+    
+    /// Current safe area insets from the view or hosting window.
+    fileprivate func currentSafeAreaInsets() -> UIEdgeInsets {
+        if isViewLoaded {
+            if view.safeAreaInsets != .zero {
+                return view.safeAreaInsets
+            }
+            if let windowInsets = view.window?.safeAreaInsets {
+                return windowInsets
+            }
+        }
+        return sourceViewAsUIView?.window?.safeAreaInsets ?? .zero
+    }
+    
     /// Determine the fitting frame for content.
     ///
     /// - Returns: The fitting frame
-    fileprivate func calculateContentFittingFrame() -> CGRect {
+    fileprivate func calculateContentFittingFrame(for containerSize: CGSize? = nil) -> CGRect {
+        let targetSize = containerSize ?? currentContainerSize()
         var height: CGFloat
         
         if actions.count >= appearance.popMenuActionCountForScrollable {
@@ -337,8 +409,8 @@ extension PopMenuViewController {
             height = CGFloat(actions.count) * appearance.popMenuActionHeight
         }
         
-        let size = CGSize(width: calculateContentWidth(), height: height)
-        let origin = calculateContentOrigin(with: size)
+        let size = CGSize(width: calculateContentWidth(for: targetSize), height: height)
+        let origin = calculateContentOrigin(with: size, in: targetSize)
         
         return CGRect(origin: origin, size: size)
     }
@@ -346,13 +418,18 @@ extension PopMenuViewController {
     /// Determine where the menu should display.
     ///
     /// - Returns: The source origin point
-    fileprivate func calculateContentOrigin(with size: CGSize) -> CGPoint {
-        guard let sourceFrame = absoluteSourceFrame else { return CGPoint(x: view.center.x - size.width / 2, y: view.center.y - size.height / 2) }
-        let minContentPos: CGFloat = UIScreen.main.bounds.size.width * 0.05
-        let maxContentPos: CGFloat = UIScreen.main.bounds.size.width * 0.95
+    fileprivate func calculateContentOrigin(with size: CGSize, in containerSize: CGSize) -> CGPoint {
+        guard let sourceFrame = absoluteSourceFrame else {
+            return CGPoint(
+                x: (containerSize.width - size.width) / 2,
+                y: (containerSize.height - size.height) / 2
+            )
+        }
+        let minContentPos: CGFloat = containerSize.width * 0.05
+        let maxContentPos: CGFloat = containerSize.width * 0.95
         
         // Get desired content origin point
-        let offsetX = (size.width - sourceFrame.size.width ) / 2
+        let offsetX = (size.width - sourceFrame.size.width) / 2
         var desiredOrigin = CGPoint(x: sourceFrame.origin.x - offsetX, y: sourceFrame.origin.y)
         if (desiredOrigin.x + size.width) > maxContentPos {
             desiredOrigin.x = maxContentPos - size.width
@@ -362,8 +439,8 @@ extension PopMenuViewController {
         }
         
         // Move content in place
-        translateOverflowX(desiredOrigin: &desiredOrigin, contentSize: size)
-        translateOverflowY(desiredOrigin: &desiredOrigin, contentSize: size)
+        translateOverflowX(desiredOrigin: &desiredOrigin, contentSize: size, containerSize: containerSize)
+        translateOverflowY(desiredOrigin: &desiredOrigin, contentSize: size, containerSize: containerSize)
         
         return desiredOrigin
     }
@@ -373,19 +450,16 @@ extension PopMenuViewController {
     /// - Parameters:
     ///   - desiredOrigin: The desired origin point
     ///   - contentSize: Content size
-    fileprivate func translateOverflowX(desiredOrigin: inout CGPoint, contentSize: CGSize) {
-        let edgePadding: CGFloat = 8
-        // Check content in left or right side
-        let leftSide = (desiredOrigin.x - view.center.x) < 0
+    ///   - containerSize: Current container size
+    fileprivate func translateOverflowX(desiredOrigin: inout CGPoint, contentSize: CGSize, containerSize: CGSize) {
+        let insets = currentSafeAreaInsets()
+        let minX = max(insets.left, 8)
+        let maxX = containerSize.width - contentSize.width - max(insets.right, 8)
         
-        // Check view overflow
-        let origin = CGPoint(x: leftSide ? desiredOrigin.x : desiredOrigin.x + contentSize.width, y: desiredOrigin.y)
-        
-        // Move accordingly
-        if !view.frame.contains(origin) {
-            let overflowX: CGFloat = (leftSide ? 1 : -1) * ((leftSide ? view.frame.origin.x : view.frame.origin.x + view.frame.size.width) - origin.x) + edgePadding
-            
-            desiredOrigin = CGPoint(x: desiredOrigin.x - (leftSide ? -1 : 1) * overflowX, y: origin.y)
+        if desiredOrigin.x > maxX {
+            desiredOrigin.x = max(minX, maxX)
+        } else if desiredOrigin.x < minX {
+            desiredOrigin.x = minX
         }
     }
     
@@ -394,29 +468,24 @@ extension PopMenuViewController {
     /// - Parameters:
     ///   - desiredOrigin: The desired origin point
     ///   - contentSize: Content size
-    fileprivate func translateOverflowY(desiredOrigin: inout CGPoint, contentSize: CGSize) {
-        let edgePadding: CGFloat
-
-        let origin = CGPoint(x: desiredOrigin.x, y: desiredOrigin.y + contentSize.height)
-
-        if #available(iOS 11.0, *) {
-            edgePadding = UIApplication.shared.keyWindow?.safeAreaInsets.bottom ?? 8
-        } else {
-            edgePadding = 8
-        }
+    ///   - containerSize: Current container size
+    fileprivate func translateOverflowY(desiredOrigin: inout CGPoint, contentSize: CGSize, containerSize: CGSize) {
+        let insets = currentSafeAreaInsets()
+        let topPadding = max(insets.top, 8)
+        let bottomPadding = max(insets.bottom, 8)
+        let maxY = containerSize.height - contentSize.height - bottomPadding
         
-        // Check content inside of view or not
-        if !view.frame.contains(origin) {
-            let overFlowY: CGFloat = origin.y - view.frame.size.height + edgePadding
-            
-            desiredOrigin = CGPoint(x: desiredOrigin.x, y: desiredOrigin.y - overFlowY)
+        if desiredOrigin.y > maxY {
+            desiredOrigin.y = max(topPadding, maxY)
+        } else if desiredOrigin.y < topPadding {
+            desiredOrigin.y = topPadding
         }
     }
     
     /// Determine the content width by the longest title possible.
     ///
     /// - Returns: The fitting width for content
-    fileprivate func calculateContentWidth() -> CGFloat {
+    fileprivate func calculateContentWidth(for containerSize: CGSize) -> CGFloat {
         var contentFitWidth: CGFloat = 0
         contentFitWidth += PopMenuDefaultAction.textLeftPadding * 2
         
@@ -428,13 +497,14 @@ extension PopMenuViewController {
             let sizingLabel = UILabel()
             sizingLabel.text = action.title
             
-            let desiredWidth = sizingLabel.sizeThatFits(view.bounds.size).width
+            let desiredWidth = sizingLabel.sizeThatFits(containerSize).width
             contentFitWidth += desiredWidth
             
             contentFitWidth += action.iconWidthHeight
         }
         
-        return min(contentFitWidth,maxContentWidth)
+        let maxContentWidth = containerSize.width * 0.9
+        return min(contentFitWidth, maxContentWidth)
     }
     
     /// Setup actions view.
@@ -548,7 +618,7 @@ extension PopMenuViewController {
     
     /// When the menu action gets tapped.
     @objc fileprivate func menuDidTap(_ gesture: UITapGestureRecognizer) {
-        guard let attachedView = gesture.view, let index = actions.index(where: { $0.view.isEqual(attachedView) }) else { return }
+        guard let attachedView = gesture.view, let index = actions.firstIndex(where: { $0.view.isEqual(attachedView) }) else { return }
 
         actionDidSelect(at: index)
     }
@@ -601,7 +671,7 @@ extension PopMenuViewController {
         let touchLocation = gesture.location(in: actionsView)
         // Get associated index for touch location.
         if let touchedView = actionsView.arrangedSubviews.filter({ return $0.frame.contains(touchLocation) }).first,
-            let index = actionsView.arrangedSubviews.index(of: touchedView){
+            let index = actionsView.arrangedSubviews.firstIndex(of: touchedView){
             return index
         }
         
